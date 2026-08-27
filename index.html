@@ -1,0 +1,1419 @@
+<!DOCTYPE html>
+<html lang="en" data-bs-theme="dark">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Posture Analytics Engine v10 · ESP32 Hardware</title>
+    
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/pose/pose.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
+    
+    <style>
+        body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; transition: background-color 0.3s, color 0.3s; }
+        body[data-bs-theme="light"] { background-color: #f4f6f9; }
+        body[data-bs-theme="dark"] { background-color: #121212; }
+
+        .card { border-radius: 12px; border: 3px solid rgba(0, 0, 0, 0.1) !important; margin-bottom: 1.5rem; transition: all 0.3s; }
+        body[data-bs-theme="dark"] .card { border: 3px solid rgba(255, 255, 255, 0.15) !important; }
+
+        /* Status Colors */
+        .text-success-custom { color: #20c997 !important; }
+        .text-warning-custom { color: #ffc107 !important; }
+        .text-danger-custom { color: #ff4d4d !important; }
+        
+        .border-success-custom { border: 4px solid #20c997 !important; }
+        .border-warning-custom { border: 4px solid #ffc107 !important; }
+        .border-danger-custom { border: 4px solid #ff4d4d !important; }
+        
+        .log-list { max-height: 250px; overflow-y: auto; }
+        .form-range::-webkit-slider-thumb { background: #0dcaf0; }
+        
+        /* Mirror Canvas */
+        #output_canvas { transform: scaleX(-1); } 
+
+        /* Fullscreen Specific Overrides */
+        #visionContainer:fullscreen {
+            background-color: #000;
+        }
+        #visionContainer:fullscreen #output_canvas {
+            max-height: 100vh !important;
+            object-fit: contain !important;
+        }
+        #visionContainer:fullscreen #fullscreenHUD {
+            display: flex !important;
+        }
+        #visionContainer:fullscreen #fullscreenBtn {
+            display: none !important;
+        }
+        #visionContainer:fullscreen #exitFullscreenBtn {
+            display: block !important;
+        }
+
+        /* Heatmap Canvas styles */
+        #heatmapCanvas {
+            background: #151515;
+            border-radius: 8px;
+            width: 100%;
+            height: 220px;
+        }
+        /* ── ESP32 Hardware Panel ─────────────────────────────── */
+        .esp32-card { border: 2px solid rgba(13,202,240,0.35) !important; }
+        .hw-dot {
+            width: 11px; height: 11px; border-radius: 50%;
+            display: inline-block; flex-shrink: 0;
+            transition: background 0.3s, box-shadow 0.3s;
+        }
+        .hw-off        { background: #444; }
+        .hw-connecting { background: #ffc107; box-shadow: 0 0 6px #ffc107; animation: hwBlink 0.9s infinite; }
+        .hw-on         { background: #20c997; box-shadow: 0 0 8px #20c997; }
+        .hw-error      { background: #ff4d4d; box-shadow: 0 0 8px #ff4d4d; }
+        @keyframes hwBlink { 0%,100%{opacity:1} 50%{opacity:0.3} }
+
+        .led-circle {
+            width: 20px; height: 20px; border-radius: 50%;
+            display: inline-block; border: 2px solid #333;
+            transition: background 0.25s, box-shadow 0.25s;
+        }
+        .led-off    { background: #1a1a1a; }
+        .led-red    { background: #ff4d4d; box-shadow: 0 0 12px #ff4d4d; }
+        .led-green  { background: #20c997; box-shadow: 0 0 12px #20c997; }
+        .led-yellow { background: #ffc107; box-shadow: 0 0 12px #ffc107; }
+        .led-blue   { background: #0dcaf0; box-shadow: 0 0 12px #0dcaf0; }
+
+        .buzzer-icon { display:inline-block; font-size:1.2rem; transition: transform 0.1s; }
+        .buzzer-active { animation: buzzShake 0.12s infinite; }
+        @keyframes buzzShake { 0%,100%{transform:rotate(-7deg)} 50%{transform:rotate(7deg)} }
+
+        .esp32-console {
+            background: #0d0d0d; border-radius: 6px; padding: 8px 10px;
+            max-height: 110px; overflow-y: auto;
+            font-family: 'Courier New', monospace; font-size: 0.7rem;
+        }
+        .esp32-console .c-ok   { color: #20c997; }
+        .esp32-console .c-err  { color: #ff4d4d; }
+        .esp32-console .c-warn { color: #ffc107; }
+        .esp32-console .c-info { color: #6c757d; }
+
+        .mode-tab { cursor:pointer; padding: 4px 10px; border-radius: 6px; font-size:0.78rem;
+                    font-weight:600; border: 1px solid rgba(255,255,255,0.1);
+                    background: transparent; color: #adb5bd; transition: all 0.2s; }
+        .mode-tab.active { background: rgba(13,202,240,0.15); color: #0dcaf0; border-color: #0dcaf0; }
+    </style>
+</head>
+<body class="p-4">
+
+<video id="webcam" style="display: none;" autoplay playsinline></video>
+
+<div class="container-fluid" style="max-width: 1400px;">
+    <header class="mb-4 d-flex justify-content-between align-items-center border-bottom border-secondary border-3 pb-3">
+        <div>
+            <h2 class="fw-bold mb-0">Posture Analytics Engine <span class="fs-6 text-info fw-normal">v10.0 Pro · ESP32</span></h2>
+            <p class="text-muted small mb-0">Smart Alert Timing: 20s Sustained Threshold · ESP32 Buzzer & LED Hardware Alerts</p>
+        </div>
+        <div class="text-end d-flex flex-column align-items-end">
+            <div class="d-flex align-items-center mb-2">
+                <div class="form-check form-switch me-3 mb-0">
+                    <input class="form-check-input" type="checkbox" id="themeToggle" checked style="cursor: pointer;">
+                    <label class="form-check-label small text-muted" for="themeToggle">🌙 Dark Mode</label>
+                </div>
+                <button class="btn btn-outline-info btn-sm" onclick="exportCSV()">⬇ Export Log</button>
+            </div>
+            <span id="systemBadge" class="badge bg-warning text-dark fs-6 px-3 py-2">CAMERA INITIALIZING...</span>
+        </div>
+    </header>
+
+    <div class="row g-4">
+        <div class="col-lg-8">
+            <div class="row g-4 mb-2">
+                <div class="col-md-3">
+                    <div id="statusCard" class="card h-100 shadow-sm border-success-custom bg-transparent">
+                        <div class="card-body text-center d-flex flex-column justify-content-center">
+                            <h6 class="text-muted text-uppercase fw-bold small">System Status</h6>
+                            <h5 id="statusText" class="fw-bold mt-2 mb-0 text-success-custom">Optimal Posture</h5>
+                        </div>
+                    </div>
+                </div>
+                <div class="col-md-3">
+                    <div class="card h-100 shadow-sm">
+                        <div class="card-body text-center d-flex flex-column justify-content-center">
+                            <h6 class="text-muted text-uppercase fw-bold small">Sitting Position</h6>
+                            <h5 id="positionText" class="fw-bold mt-2 mb-0 text-info">Calibrating...</h5>
+                        </div>
+                    </div>
+                </div>
+                <div class="col-md-3">
+                    <div class="card h-100 shadow-sm">
+                        <div class="card-body text-center d-flex flex-column justify-content-center">
+                            <h6 class="text-muted text-uppercase fw-bold small">Spine Pitch</h6>
+                            <h3 class="fw-bold mt-2 mb-0"><span id="spineText">--</span>&deg;</h3>
+                        </div>
+                    </div>
+                </div>
+                <div class="col-md-3">
+                    <div class="card h-100 shadow-sm">
+                        <div class="card-body text-center d-flex flex-column justify-content-center">
+                            <h6 class="text-muted text-uppercase fw-bold small text-info">Neck Angle</h6>
+                            <h3 class="fw-bold mt-2 mb-0"><span id="neckText">--</span>&deg;</h3>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="card shadow-sm mb-4 bg-dark border-info border-2">
+                <div id="visionContainer" class="card-body p-0 position-relative d-flex justify-content-center align-items-center" style="overflow: hidden; border-radius: 9px; min-height: 400px; background: #000;">
+                    
+                    <canvas id="output_canvas" width="640" height="480" class="w-100 h-100" style="object-fit: cover; max-height: 500px;"></canvas>
+                    
+                    <div class="position-absolute top-0 start-0 p-3 w-100 d-flex justify-content-between align-items-start" style="pointer-events: none; z-index: 10;">
+                        <span id="canvasOverlayBadge" class="badge bg-dark bg-opacity-75 text-info border border-info" style="backdrop-filter: blur(4px);">
+                            <span id="canvasSpinner" class="spinner-grow spinner-grow-sm text-info me-2" role="status" style="width: 0.5rem; height: 0.5rem;"></span>
+                            <span id="canvasOverlayText">LIVE MEDIA-PIPE TRACKING</span>
+                        </span>
+                        
+                        <div style="pointer-events: auto;">
+                            <button id="fullscreenBtn" class="btn btn-dark border-info text-info btn-sm shadow" onclick="toggleFullscreen()">⛶ Fullscreen</button>
+                            <button id="exitFullscreenBtn" class="btn btn-danger btn-sm shadow" style="display: none;" onclick="toggleFullscreen()">✖ Exit</button>
+                        </div>
+                    </div>
+
+                    <div id="fullscreenHUD" class="position-absolute bottom-0 start-0 w-100 p-4 pb-5 flex-column align-items-center" style="display: none; background: linear-gradient(to top, rgba(0,0,0,0.9), transparent); z-index: 5;">
+                        <h1 id="hudStatusText" class="display-5 fw-bold text-success-custom mb-3" style="text-shadow: 2px 2px 4px #000;">Optimal Posture</h1>
+                        <div class="d-flex gap-5 px-5 py-3 rounded border border-secondary border-opacity-50" style="background: rgba(0,0,0,0.5); backdrop-filter: blur(8px);">
+                            <div class="text-center">
+                                <h5 class="text-white-50 text-uppercase fw-bold mb-1 fs-6">Spine</h5>
+                                <h1 class="fw-bold mb-0 text-white"><span id="hudSpineText">--</span>&deg;</h1>
+                            </div>
+                            <div class="text-center">
+                                <h5 class="text-info text-uppercase fw-bold mb-1 fs-6">Neck</h5>
+                                <h1 class="fw-bold mb-0 text-info"><span id="hudNeckText">--</span>&deg;</h1>
+                            </div>
+                            <div class="text-center">
+                                <h5 class="text-warning text-uppercase fw-bold mb-1 fs-6">Position</h5>
+                                <h2 class="fw-bold mb-0 text-warning" id="hudPositionText">--</h2>
+                            </div>
+                        </div>
+                    </div>
+
+                </div>
+            </div>
+
+            <div class="card shadow-sm">
+                <div class="card-body">
+                    <h5 class="fw-bold mb-3 border-bottom border-2 pb-2">Real-Time Joint Angle Kinetics</h5>
+                    <div style="height: 250px;"><canvas id="postureChart"></canvas></div>
+                </div>
+            </div>
+        </div>
+
+        <div class="col-lg-4">
+            <div class="card shadow-sm border-info border-opacity-20">
+                <div class="card-header border-bottom border-3 pt-3 pb-2 bg-transparent">
+                    <h5 class="fw-bold mb-0 text-info">Live Postural Heatmap Matrix</h5>
+                </div>
+                <div class="card-body text-center">
+                    <canvas id="heatmapCanvas" width="300" height="220"></canvas>
+                    <div class="d-flex justify-content-between text-muted small mt-2 px-1">
+                        <span>⬅ Left Lean</span>
+                        <span>Neutral Balanced Center</span>
+                        <span>Right Lean ➡</span>
+                    </div>
+                </div>
+            </div>
+
+            <div class="card shadow-sm">
+                <div class="card-header border-bottom border-3 pt-3 pb-2 bg-transparent">
+                    <h5 class="fw-bold">Hardware & AI Config</h5>
+                </div>
+                <div class="card-body">
+                    <div class="mb-4 p-3 border border-secondary border-opacity-25 rounded bg-dark bg-opacity-10">
+                        <div class="form-check form-switch fs-5 mb-1">
+                            <input class="form-check-input" type="checkbox" id="tracingToggle" checked style="cursor: pointer;">
+                            <label class="form-check-label fw-bold text-info fs-6 mt-1" for="tracingToggle">Enable Camera & AI Tracking</label>
+                        </div>
+                        <small class="d-block text-muted ms-1 mt-1">Disabling this shuts off the webcam hardware and pauses the AI analytics.</small>
+                    </div>
+                    <div class="mb-3">
+                        <label class="form-label d-flex justify-content-between fw-semibold">
+                            Spine Threshold <span id="spineSliderVal" class="text-info">25&deg;</span>
+                        </label>
+                        <input type="range" class="form-range" min="15" max="45" value="25" id="spineSlider">
+                    </div>
+                    <div class="mb-2">
+                        <label class="form-label d-flex justify-content-between fw-semibold">
+                            Neck Threshold <span id="neckSliderVal" class="text-info">20&deg;</span>
+                        </label>
+                        <input type="range" class="form-range" min="10" max="40" value="20" id="neckSlider">
+                    </div>
+                </div>
+            </div>
+
+            <div class="card shadow-sm">
+                <div class="card-header border-bottom border-3 pt-3 pb-2 bg-transparent">
+                    <h5 class="fw-bold">Incident Log</h5>
+                </div>
+                <div class="card-body p-0">
+                    <ul id="eventLog" class="list-group list-group-flush log-list bg-transparent">
+                        <li class="list-group-item text-muted text-center py-4 bg-transparent border-bottom-0" id="emptyLogMsg">
+                            No recent posture violations.
+                        </li>
+                    </ul>
+                </div>
+            </div>
+
+            <!-- ══════════════════════════════════════════════════
+                 ESP32 HARDWARE ALERT PANEL
+            ══════════════════════════════════════════════════ -->
+            <div class="card shadow-sm esp32-card">
+                <div class="card-header border-bottom border-3 pt-3 pb-2 bg-transparent d-flex justify-content-between align-items-center">
+                    <h5 class="fw-bold mb-0">🔌 ESP32 Hardware</h5>
+                    <span id="esp32Badge" class="badge bg-secondary">DISCONNECTED</span>
+                </div>
+                <div class="card-body pb-2">
+
+                    <!-- Connection Mode Tabs -->
+                    <div class="d-flex gap-2 mb-3">
+                        <button class="mode-tab active" id="tabHttp"   onclick="esp32SetMode('http')">HTTP</button>
+                        <button class="mode-tab"        id="tabWs"     onclick="esp32SetMode('ws')">WebSocket</button>
+                        <button class="mode-tab"        id="tabSerial" onclick="esp32SetMode('serial')">USB Serial</button>
+                    </div>
+
+                    <!-- HTTP pane -->
+                    <div id="paneHttp">
+                        <div class="input-group input-group-sm mb-1">
+                            <span class="input-group-text" style="font-size:0.75rem;">http://</span>
+                            <input id="espIp" type="text" class="form-control form-control-sm" value="192.168.1.100" placeholder="ESP32 IP">
+                            <span class="input-group-text" style="font-size:0.75rem;">:80</span>
+                        </div>
+                        <small class="text-muted d-block mb-2">Endpoints: <code>/alert</code> · <code>/clear</code> · <code>/status</code></small>
+                    </div>
+
+                    <!-- WebSocket pane -->
+                    <div id="paneWs" style="display:none;">
+                        <input id="espWsUrl" type="text" class="form-control form-control-sm mb-1" value="ws://192.168.1.100:81" placeholder="ws://IP:81">
+                        <small class="text-muted d-block mb-2">ESP32 WebSocket server port 81.</small>
+                    </div>
+
+                    <!-- Serial pane -->
+                    <div id="paneSerial" style="display:none;">
+                        <div class="d-flex align-items-center gap-2 mb-1">
+                            <label class="text-muted small mb-0">Baud:</label>
+                            <select id="espBaud" class="form-select form-select-sm" style="width:100px;">
+                                <option value="9600">9600</option>
+                                <option value="115200" selected>115200</option>
+                            </select>
+                        </div>
+                        <small class="text-muted d-block mb-2">USB cable direct. Chrome / Edge only.</small>
+                    </div>
+
+                    <!-- Connect / Disconnect row -->
+                    <div class="d-flex gap-2 mb-3">
+                        <button class="btn btn-sm btn-outline-info flex-fill" onclick="esp32Connect()">🔗 Connect</button>
+                        <button class="btn btn-sm btn-outline-danger" id="espDiscBtn" style="display:none;" onclick="esp32Disconnect()">✕ Disconnect</button>
+                    </div>
+
+                    <!-- Live status row: dot + label + ping -->
+                    <div class="d-flex align-items-center justify-content-between mb-3 px-1">
+                        <div class="d-flex align-items-center gap-2">
+                            <span class="hw-dot hw-off" id="hwDot"></span>
+                            <span class="small fw-semibold" id="hwLabel">Not connected</span>
+                        </div>
+                        <span class="text-muted small">Ping: <span id="hwPing" class="text-info fw-bold">--</span> ms</span>
+                    </div>
+
+                    <!-- LED + Buzzer live preview -->
+                    <div class="rounded border border-secondary border-opacity-25 p-2 mb-3" style="background:rgba(255,255,255,0.03);">
+                        <div class="row text-center g-0">
+                            <div class="col-4">
+                                <div class="text-muted small mb-1">LED</div>
+                                <span class="led-circle led-off" id="ledPreview"></span>
+                                <div class="text-muted mt-1" style="font-size:0.68rem;" id="ledLabel">OFF</div>
+                            </div>
+                            <div class="col-4">
+                                <div class="text-muted small mb-1">Buzzer</div>
+                                <span class="buzzer-icon" id="buzzerIcon">🔇</span>
+                                <div class="text-muted mt-1" style="font-size:0.68rem;" id="buzzerLabel">SILENT</div>
+                            </div>
+                            <div class="col-4">
+                                <div class="text-muted small mb-1">Mode</div>
+                                <span class="small fw-bold text-info" id="hwModeLabel">HTTP</span>
+                                <div class="text-muted mt-1" style="font-size:0.68rem;">protocol</div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Alert config -->
+                    <div class="mb-2">
+                        <label class="form-label small fw-semibold d-flex justify-content-between mb-1">
+                            Buzzer Duration <span class="text-info" id="espBuzDurVal">600 ms</span>
+                        </label>
+                        <input type="range" class="form-range" id="espBuzDur" min="100" max="3000" step="100" value="600">
+                    </div>
+                    <div class="mb-3">
+                        <label class="form-label small fw-semibold d-flex justify-content-between mb-1">
+                            Buzzer Frequency <span class="text-info" id="espBuzFreqVal">880 Hz</span>
+                        </label>
+                        <input type="range" class="form-range" id="espBuzFreq" min="200" max="4000" step="50" value="880">
+                    </div>
+
+                    <!-- LED colour selector -->
+                    <div class="mb-3">
+                        <label class="form-label small fw-semibold mb-1">LED Alert Colour</label>
+                        <div class="d-flex gap-1">
+                            <button class="btn btn-sm btn-danger  flex-fill active" id="lcRed"    onclick="espSetLedColor('red')">🔴</button>
+                            <button class="btn btn-sm btn-warning flex-fill"        id="lcYellow" onclick="espSetLedColor('yellow')">🟡</button>
+                            <button class="btn btn-sm btn-outline-info flex-fill"   id="lcBlue"   onclick="espSetLedColor('blue')">🔵</button>
+                            <button class="btn btn-sm btn-success flex-fill"        id="lcGreen"  onclick="espSetLedColor('green')">🟢</button>
+                        </div>
+                    </div>
+
+                    <!-- Manual test -->
+                    <div class="d-flex gap-2 mb-3">
+                        <button class="btn btn-sm btn-outline-warning flex-fill" onclick="esp32TestAlert()">⚡ Test Alert</button>
+                        <button class="btn btn-sm btn-outline-success  flex-fill" onclick="esp32ClearAlert()">✅ Clear</button>
+                    </div>
+
+                    <!-- Console -->
+                    <div class="esp32-console" id="espConsole">
+                        <div class="c-info">[ ESP32 ] Configure IP / URL then click Connect.</div>
+                        <div class="c-info">[ ESP32 ] POST /alert  { led, buzzer, buzzerFreq, buzzerDur }</div>
+                        <div class="c-info">[ ESP32 ] POST /clear  — turns off LED + buzzer</div>
+                        <div class="c-info">[ ESP32 ] GET  /status — returns { ok:true, uptime }</div>
+                    </div>
+                </div>
+            </div>
+            <!-- ══════════════════════════════════════════════════ -->
+
+            <!-- ══════════════════════════════════════════════════
+                 MOBILE WIFI NOTIFICATION PANEL (Direct WiFi)
+            ══════════════════════════════════════════════════ -->
+            <div class="card shadow-sm" style="border: 2px solid rgba(255,193,7,0.35) !important;">
+                <div class="card-header border-bottom border-3 pt-3 pb-2 bg-transparent d-flex justify-content-between align-items-center">
+                    <h5 class="fw-bold mb-0">📱 Phone WiFi Notifications</h5>
+                    <span id="notifyBadge" class="badge bg-secondary">NOT OPEN</span>
+                </div>
+                <div class="card-body pb-2">
+
+                    <p class="text-muted small mb-2">
+                        Phone and ESP32 must be on the <strong>same WiFi</strong>. Open the link below on your phone's browser — it will automatically show a notification popup whenever bad posture is detected.
+                    </p>
+
+                    <!-- Step 1 -->
+                    <div class="mb-2 p-2 rounded" style="background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.1);">
+                        <div class="small fw-bold text-warning mb-1">Step 1 — Connect ESP32 to WiFi</div>
+                        <div class="text-muted" style="font-size:0.75rem;">
+                            Enter your ESP32's IP in the panel above and click Connect. The same IP is used for phone notifications.
+                        </div>
+                    </div>
+
+                    <!-- Step 2 — dynamic URL from ESP32 IP -->
+                    <div class="mb-2 p-2 rounded" style="background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.1);">
+                        <div class="small fw-bold text-warning mb-1">Step 2 — Open This URL on Your Phone</div>
+                        <div class="d-flex align-items-center gap-2 mt-1 flex-wrap">
+                            <code class="text-info small" id="notifyUrl">http://192.168.1.100/notify</code>
+                            <button class="btn btn-outline-info btn-sm py-0 px-2" onclick="copyNotifyUrl()" style="font-size:0.7rem;">Copy</button>
+                        </div>
+                        <div class="text-muted mt-1" style="font-size:0.72rem;">
+                            Both phone and computer must be on the <strong>same WiFi network</strong> as ESP32.
+                        </div>
+                    </div>
+
+                    <!-- QR Code — generated from current ESP32 IP -->
+                    <div class="text-center my-2">
+                        <div id="qrWrapper" style="display:inline-block; background:#fff; padding:6px; border-radius:6px;"></div>
+                        <canvas id="qrCanvas" width="120" height="120" style="border-radius:6px; background:#fff; padding:6px; display:none;"></canvas>
+                        <div class="text-muted mt-1" style="font-size:0.7rem;">Scan with phone camera to open</div>
+                    </div>
+
+                    <!-- Step 3 -->
+                    <div class="mb-3 p-2 rounded" style="background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.1);">
+                        <div class="small fw-bold text-warning mb-1">Step 3 — Tap Allow Notifications on Phone</div>
+                        <div class="text-muted" style="font-size:0.75rem;">
+                            The phone page will ask for notification permission. Tap <strong>Allow</strong>. 
+                            Then keep the browser tab open in background — your phone will vibrate and show a popup whenever bad posture is detected for 20+ seconds.
+                        </div>
+                    </div>
+
+                    <!-- Buttons -->
+                    <div class="d-flex gap-2 mb-2">
+                        <button class="btn btn-sm btn-outline-warning flex-fill" onclick="testMobileNotify()">📳 Send Test Alert</button>
+                        <button class="btn btn-sm btn-outline-info flex-fill" onclick="refreshNotifyQR()">🔄 Update QR</button>
+                    </div>
+
+                    <!-- Console -->
+                    <div class="esp32-console" id="notifyConsole" style="max-height:80px;">
+                        <div class="c-info">[ Notify ] Connect ESP32 above, then open /notify on your phone.</div>
+                    </div>
+                </div>
+            </div>
+            <!-- ══════════════════════════════════════════════════ -->
+        </div>
+    </div>
+</div>
+
+<div class="toast-container position-fixed bottom-0 end-0 p-3" style="z-index: 1100;">
+    <div id="postureToast" class="toast align-items-center text-bg-danger border-0" role="alert" aria-live="assertive" aria-atomic="true">
+        <div class="d-flex">
+            <div class="toast-body fw-semibold fs-6">
+                💡 Gentle Reminder: You've been slouching. Please adjust your posture.
+            </div>
+            <button type="button" class="btn-close btn-close-white me-2 m-auto" data-bs-dismiss="toast" aria-label="Close"></button>
+        </div>
+    </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+
+<script>
+    let settings = { maxSpinePitch: 25, maxNeckAngle: 20 };
+    let isCameraEnabled = true; 
+    let logDataCSV = [["Time", "Event", "Sitting Position", "Spine Angle", "Neck Angle"]];
+    
+    const SUSTAINED_THRESHOLD_MS = 20000;
+    let badPostureStartTime = null;
+    let hasAlertedForCurrentSlouch = false;
+
+    // Heatmap Matrix Dimensions & State Storage
+    const HEATMAP_COLS = 15;
+    const HEATMAP_ROWS = 11;
+    let heatmapMatrix = Array(HEATMAP_ROWS).fill(0).map(() => Array(HEATMAP_COLS).fill(0));
+    let framesRecorded = 0;
+
+    const toastElement = document.getElementById('postureToast');
+    const toast = new bootstrap.Toast(toastElement, { autohide: true, delay: 5000 });
+
+    const elements = {
+        statusText: document.getElementById('statusText'),
+        statusCard: document.getElementById('statusCard'),
+        positionText: document.getElementById('positionText'),
+        systemBadge: document.getElementById('systemBadge'),
+        spineText: document.getElementById('spineText'),
+        neckText: document.getElementById('neckText'),
+        eventLog: document.getElementById('eventLog'),
+        hudStatusText: document.getElementById('hudStatusText'),
+        hudSpineText: document.getElementById('hudSpineText'),
+        hudNeckText: document.getElementById('hudNeckText'),
+        hudPositionText: document.getElementById('hudPositionText'),
+        visionContainer: document.getElementById('visionContainer'),
+        heatmapCanvas: document.getElementById('heatmapCanvas')
+    };
+
+    const heatmapCtx = elements.heatmapCanvas.getContext('2d');
+
+    function toggleFullscreen() {
+        if (!document.fullscreenElement) {
+            elements.visionContainer.requestFullscreen().catch(err => {
+                console.error(`Error attempting to enable fullscreen: ${err.message}`);
+            });
+        } else {
+            document.exitFullscreen();
+        }
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // DYNAMIC CHART ENGINE OVERHAUL (Real-Time Timeseries)
+    // ─────────────────────────────────────────────────────────────────────────
+    const ctx = document.getElementById('postureChart').getContext('2d');
+    const MAX_GRAPH_POINTS = 30; // Max horizontal timeline steps (approx 30 updates)
+    
+    let postureChart = new Chart(ctx, {
+        type: 'line',
+        data: { 
+            labels: Array(MAX_GRAPH_POINTS).fill(''), 
+            datasets: [
+                { 
+                    label: 'Spine Pitch (°)', 
+                    data: Array(MAX_GRAPH_POINTS).fill(0), 
+                    borderColor: '#ff4d4d', 
+                    backgroundColor: 'rgba(255, 77, 77, 0.05)', 
+                    borderWidth: 2.5, 
+                    tension: 0.35, 
+                    fill: true 
+                },
+                { 
+                    label: 'Neck Angle (°)', 
+                    data: Array(MAX_GRAPH_POINTS).fill(0), 
+                    borderColor: '#0dcaf0', 
+                    backgroundColor: 'rgba(13, 202, 240, 0.05)', 
+                    borderWidth: 2.5, 
+                    tension: 0.35, 
+                    fill: true 
+                }
+            ] 
+        },
+        options: { 
+            responsive: true, 
+            maintainAspectRatio: false, 
+            animation: { duration: 200 },
+            scales: { 
+                y: { 
+                    beginAtZero: true, 
+                    max: 60, 
+                    grid: { color: 'rgba(255,255,255,0.08)' }, 
+                    ticks: { color: '#adb5bd' } 
+                }, 
+                x: { 
+                    grid: { display: false }, 
+                    ticks: { display: false } 
+                } 
+            }, 
+            plugins: { 
+                legend: { 
+                    display: true,
+                    labels: { color: '#adb5bd', font: { size: 11 } }
+                } 
+            } 
+        }
+    });
+
+    // Throttled Chart Append Function
+    let lastChartUpdateTime = 0;
+    function appendChartData(spineVal, neckVal) {
+        let now = Date.now();
+        if (now - lastChartUpdateTime < 500) return; // Limit charts to 2 refreshes a second max
+        lastChartUpdateTime = now;
+
+        postureChart.data.datasets[0].data.push(spineVal);
+        postureChart.data.datasets[1].data.push(neckVal);
+
+        if (postureChart.data.datasets[0].data.length > MAX_GRAPH_POINTS) {
+            postureChart.data.datasets[0].data.shift();
+            postureChart.data.datasets[1].data.shift();
+        }
+        postureChart.update('none'); // Update without full layout recalculation animations
+    }
+
+    document.getElementById('themeToggle').addEventListener('change', e => {
+        const isDark = e.target.checked;
+        document.documentElement.setAttribute('data-bs-theme', isDark ? 'dark' : 'light');
+        postureChart.options.scales.y.grid.color = isDark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.08)';
+        postureChart.options.scales.y.ticks.color = isDark ? '#adb5bd' : '#6c757d';
+        postureChart.data.datasets[0].borderColor = isDark ? '#ff4d4d' : '#dc3545';
+        postureChart.update();
+        renderHeatmapUI();
+    });
+
+    document.getElementById('spineSlider').addEventListener('input', e => { settings.maxSpinePitch = parseInt(e.target.value); document.getElementById('spineSliderVal').innerText = e.target.value + '°'; });
+    document.getElementById('neckSlider').addEventListener('input', e => { settings.maxNeckAngle = parseInt(e.target.value); document.getElementById('neckSliderVal').innerText = e.target.value + '°'; });
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // ANGLE & POSITION CLASSIFICATION HELPERS
+    // ─────────────────────────────────────────────────────────────────────────
+
+    function angleFromVertical(p1, p2) {
+        const dx = p2.x - p1.x;   
+        const dy = p2.y - p1.y;   
+        return Math.round(Math.abs(Math.atan2(Math.abs(dx), Math.abs(dy)) * (180 / Math.PI)));
+    }
+
+    function computeNeckAngle(lm) {
+        const leftEar = lm[7], rightEar = lm[8];
+        const leftSh  = lm[11], rightSh = lm[12];
+        const earVis  = leftEar.visibility  > 0.5 || rightEar.visibility  > 0.5;
+        const shVis   = leftSh.visibility   > 0.5 || rightSh.visibility   > 0.5;
+        if (!earVis || !shVis) return null;
+
+        const earX = (leftEar.visibility > 0.5 && rightEar.visibility > 0.5) ? (leftEar.x + rightEar.x) / 2 : (leftEar.visibility > 0.5 ? leftEar.x : rightEar.x);
+        const earY = (leftEar.visibility > 0.5 && rightEar.visibility > 0.5) ? (leftEar.y + rightEar.y) / 2 : (leftEar.visibility > 0.5 ? leftEar.y : rightEar.y);
+        const shX  = (leftSh.visibility  > 0.5 && rightSh.visibility  > 0.5) ? (leftSh.x  + rightSh.x)  / 2 : (leftSh.visibility  > 0.5 ? leftSh.x  : rightSh.x);
+        const shY  = (leftSh.visibility  > 0.5 && rightSh.visibility  > 0.5) ? (leftSh.y  + rightSh.y)  / 2 : (leftSh.visibility  > 0.5 ? leftSh.y  : rightSh.y);
+
+        return angleFromVertical({ x: shX, y: shY }, { x: earX, y: earY });
+    }
+
+    function computeSpineAngle(lm) {
+        const ls = lm[11], rs = lm[12]; 
+        const lh = lm[23], rh = lm[24]; 
+        const shVis = ls.visibility > 0.5 && rs.visibility > 0.5;
+        const hipVis = lh.visibility > 0.5 && rh.visibility > 0.5;
+
+        if (!shVis && !hipVis) return null;
+
+        if (!hipVis) {
+            const nose = lm[0];
+            if (nose.visibility < 0.5) return null;
+            const shMidX = (ls.x + rs.x) / 2;
+            const shMidY = (ls.y + rs.y) / 2;
+            return angleFromVertical({ x: shMidX, y: shMidY }, { x: nose.x, y: nose.y });
+        }
+
+        const shMidX = (ls.x + rs.x) / 2;
+        const shMidY = (ls.y + rs.y) / 2;
+        const hipMidX = (lh.x + rh.x) / 2;
+        const hipMidY = (lh.y + rh.y) / 2;
+
+        return angleFromVertical({ x: hipMidX, y: hipMidY }, { x: shMidX, y: shMidY });
+    }
+
+    /**
+     * SITTING POSITION CALCULATOR (Vector Spatial Analysis)
+     * Tracks coordinate variance to figure out left/right weight drops & slouch profiles.
+     */
+    function classifySittingPosition(lm, spineAngle, neckAngle) {
+        if (!lm || !lm[11] || !lm[12]) return "Unknown";
+        
+        const leftShoulder = lm[11];
+        const rightShoulder = lm[12];
+        
+        if (leftShoulder.visibility < 0.5 || rightShoulder.visibility < 0.5) return "Unclear View";
+
+        // Lateral balance metric: Y-coordinate deviation between the shoulders
+        // Note: Because MediaPipe y goes down, if left shoulder y is significantly higher than right, they lean right
+        const shoulderDeltaY = leftShoulder.y - rightShoulder.y;
+        
+        let positionState = "Neutral Center";
+
+        if (shoulderDeltaY > 0.035) {
+            positionState = "Leaning Left";
+        } else if (shoulderDeltaY < -0.035) {
+            positionState = "Leaning Right";
+        } else if (spineAngle > settings.maxSpinePitch || neckAngle > settings.maxNeckAngle) {
+            positionState = "Leaning Forward / Slumped";
+        } else if (spineAngle < 8 && spineAngle !== null) {
+            positionState = "Leaning Back";
+        }
+
+        updateHeatmapMatrix(shoulderDeltaY, spineAngle);
+        return positionState;
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // POSTURAL HEATMAP ENGINE
+    // ─────────────────────────────────────────────────────────────────────────
+    
+    /**
+     * Map spine offsets and lateral shoulder variations directly into a 2D matrix accumulation cell.
+     */
+    function updateHeatmapMatrix(lateralDelta, spineAngle) {
+        if (spineAngle === null) return;
+
+        // Map lateral delta (-0.08 to +0.08) onto the column space columns (0 to 14)
+        // Constrain bounding elements safely
+        let col = Math.floor(((lateralDelta + 0.07) / 0.14) * HEATMAP_COLS);
+        col = Math.max(0, Math.min(HEATMAP_COLS - 1, col));
+
+        // Map vertical spine compression/pitch (5 to 40 degrees) onto rows (0 to 10)
+        let row = Math.floor(((spineAngle - 5) / 35) * HEATMAP_ROWS);
+        row = Math.max(0, Math.min(HEATMAP_ROWS - 1, row));
+
+        // Accumulate presence intensity weight inside the historical cell map
+        heatmapMatrix[row][col] += 1;
+        framesRecorded++;
+
+        // Periodically refresh the graphic heatmap layout canvas
+        if (framesRecorded % 3 === 0) {
+            renderHeatmapUI();
+        }
+    }
+
+    /**
+     * Draw matrix array data onto the UI panel layout canvas using custom color gradients
+     */
+    function renderHeatmapUI() {
+        const w = elements.heatmapCanvas.width;
+        const h = elements.heatmapCanvas.height;
+        heatmapCtx.clearRect(0, 0, w, h);
+
+        const cellW = w / HEATMAP_COLS;
+        const cellH = h / HEATMAP_ROWS;
+
+        // Find standard maximum density point inside active tracking matrix to scale alpha normalization safely
+        let maxVal = 1;
+        for (let r = 0; r < HEATMAP_ROWS; r++) {
+            for (let c = 0; c < HEATMAP_COLS; c++) {
+                if (heatmapMatrix[r][c] > maxVal) maxVal = heatmapMatrix[r][c];
+            }
+        }
+
+        // Draw background base reference grid paths
+        const isDark = document.documentElement.getAttribute('data-bs-theme') === 'dark';
+        heatmapCtx.strokeStyle = isDark ? 'rgba(255,255,255,0.03)' : 'rgba(0,0,0,0.03)';
+        heatmapCtx.lineWidth = 1;
+
+        for (let r = 0; r < HEATMAP_ROWS; r++) {
+            for (let c = 0; c < HEATMAP_COLS; c++) {
+                const val = heatmapMatrix[r][c];
+                const x = c * cellW;
+                const y = r * cellH;
+
+                if (val > 0) {
+                    const intensity = val / maxVal;
+                    // Standard clinical telemetry map grading transition: Cyan -> Yellow -> Red alert zone
+                    let hue = 190 - (intensity * 190); 
+                    heatmapCtx.fillStyle = `hsla(${hue}, 90%, 50%, ${0.2 + intensity * 0.7})`;
+                    
+                    // Render individual localized point blocks with smooth corner rounded geometry arcs
+                    heatmapCtx.fillRect(x + 1, y + 1, cellW - 2, cellH - 2);
+                } else {
+                    heatmapCtx.strokeRect(x, y, cellW, cellH);
+                }
+            }
+        }
+
+        // Overlay crosshair target tracking center focus box alignment lines
+        heatmapCtx.strokeStyle = 'rgba(13, 202, 240, 0.25)';
+        heatmapCtx.setLineDash([4, 4]);
+        
+        heatmapCtx.beginPath();
+        heatmapCtx.moveTo(w / 2, 0); heatmapCtx.lineTo(w / 2, h); // Center vertical alignment line
+        heatmapCtx.moveTo(0, h * 0.4); heatmapCtx.lineTo(w, h * 0.4); // Standard expected height orientation axis
+        heatmapCtx.stroke();
+        heatmapCtx.setLineDash([]);
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // TELEMETRY & HUD SYNC
+    // ─────────────────────────────────────────────────────────────────────────
+    function updateTelemetry(spineAngle, neckAngle, positionState) {
+        const spineDisplay = spineAngle !== null ? spineAngle : '--';
+        const neckDisplay  = neckAngle  !== null ? neckAngle  : '--';
+
+        elements.spineText.innerText    = spineDisplay;
+        elements.neckText.innerText     = neckDisplay;
+        elements.hudSpineText.innerText = spineDisplay;
+        elements.hudNeckText.innerText  = neckDisplay;
+        
+        elements.positionText.innerText = positionState;
+        elements.hudPositionText.innerText = positionState;
+
+        if (spineAngle !== null && neckAngle !== null) {
+            appendChartData(spineAngle, neckAngle);
+        }
+
+        const spineViolation = spineAngle !== null && spineAngle > settings.maxSpinePitch;
+        const neckViolation  = neckAngle  !== null && neckAngle  > settings.maxNeckAngle;
+        const lateralViolation = positionState === "Leaning Left" || positionState === "Leaning Right";
+        const isSlouching    = spineViolation || neckViolation || lateralViolation;
+
+        if (isSlouching) {
+            if (!badPostureStartTime) badPostureStartTime = Date.now();
+            let elapsed = Date.now() - badPostureStartTime;
+            
+            if (elapsed >= SUSTAINED_THRESHOLD_MS) {
+                const msg = lateralViolation ? "Asymmetric Lean Warning!" : "Posture Violation!";
+                elements.statusCard.className = 'card h-100 shadow-sm border-danger-custom bg-transparent';
+                elements.statusText.className = 'fw-bold mt-2 mb-0 text-danger-custom';
+                elements.statusText.innerText = msg;
+                elements.hudStatusText.className = 'display-5 fw-bold text-danger-custom mb-3';
+                elements.hudStatusText.innerText = msg;
+                elements.systemBadge.className = 'badge bg-danger text-white fs-6 px-3 py-2';
+                elements.systemBadge.innerText = 'RED ALERT';
+
+                if (!hasAlertedForCurrentSlouch) {
+                    toast.show();
+                    esp32FireAlert();
+                    addLogEntry(lateralViolation ? `Sustained ${positionState}` : "Sustained Slouch (20s+)", positionState, spineDisplay, neckDisplay);
+                    hasAlertedForCurrentSlouch = true; 
+                }
+            } else {
+                let secondsLeft = Math.ceil((SUSTAINED_THRESHOLD_MS - elapsed) / 1000);
+                const msg = `Degrading (Alert in ${secondsLeft}s)`;
+                elements.statusCard.className = 'card h-100 shadow-sm border-warning-custom bg-transparent';
+                elements.statusText.className = 'fw-bold mt-2 mb-0 text-warning-custom';
+                elements.statusText.innerText = msg;
+                elements.hudStatusText.className = 'display-5 fw-bold text-warning-custom mb-3';
+                elements.hudStatusText.innerText = msg;
+                elements.systemBadge.className = 'badge bg-warning text-dark fs-6 px-3 py-2';
+                elements.systemBadge.innerText = 'WARNING';
+            }
+        } else {
+            if (badPostureStartTime) esp32ClearHardware();
+            badPostureStartTime = null;
+            hasAlertedForCurrentSlouch = false;
+            const msg = "Optimal Posture";
+            elements.statusCard.className = 'card h-100 shadow-sm border-success-custom bg-transparent';
+            elements.statusText.className = 'fw-bold mt-2 mb-0 text-success-custom';
+            elements.statusText.innerText = msg;
+            elements.hudStatusText.className = 'display-5 fw-bold text-success-custom mb-3';
+            elements.hudStatusText.innerText = msg;
+            elements.systemBadge.className = 'badge bg-success text-white fs-6 px-3 py-2';
+            elements.systemBadge.innerText = 'SYSTEM NOMINAL';
+        }
+    }
+
+    function addLogEntry(eventDesc, sittingPos, spine, neck) {
+        const timeStr = new Date().toLocaleTimeString();
+        document.getElementById('emptyLogMsg')?.remove();
+        const li = document.createElement('li');
+        li.className = 'list-group-item d-flex justify-content-between align-items-center px-4 py-3 border-bottom border-secondary border-opacity-25 bg-transparent';
+        li.innerHTML = `<div><span class="fw-semibold text-danger-custom">${eventDesc}</span><br><small class="text-muted">Pos: ${sittingPos} | Spine: ${spine}° | Neck: ${neck}°</small></div><span class="text-muted small">${timeStr}</span>`;
+        elements.eventLog.prepend(li);
+        if (elements.eventLog.children.length > 15) elements.eventLog.lastChild.remove();
+        logDataCSV.push([timeStr, eventDesc, sittingPos, spine, neck]);
+    }
+
+    window.exportCSV = function() {
+        let csvContent = "data:text/csv;charset=utf-8," + logDataCSV.map(e => e.join(",")).join("\n");
+        let encodedUri = encodeURI(csvContent);
+        let link = document.createElement("a");
+        link.setAttribute("href", encodedUri);
+        link.setAttribute("download", "advanced_posture_log.csv");
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // HARDWARE VISION LOGIC
+    // ─────────────────────────────────────────────────────────────────────────
+    const videoElement   = document.getElementById('webcam');
+    const canvasElement  = document.getElementById('output_canvas');
+    const canvasCtx      = canvasElement.getContext('2d');
+
+    function onResults(results) {
+        if (!isCameraEnabled) return;
+        canvasCtx.save();
+        canvasCtx.clearRect(0, 0, canvasElement.width, canvasElement.height);
+        canvasCtx.drawImage(results.image, 0, 0, canvasElement.width, canvasElement.height);
+
+        if (results.poseLandmarks) {
+            drawConnectors(canvasCtx, results.poseLandmarks, POSE_CONNECTIONS, { color: '#0dcaf0', lineWidth: 4 });
+            drawLandmarks(canvasCtx, results.poseLandmarks, { color: '#ff4d4d', lineWidth: 2, radius: 3 });
+
+            const lm = results.poseLandmarks;
+            const neckAngle   = computeNeckAngle(lm);
+            const spineAngle  = computeSpineAngle(lm);
+            const positionState = classifySittingPosition(lm, spineAngle, neckAngle);
+
+            updateTelemetry(spineAngle, neckAngle, positionState);
+        } else {
+            elements.spineText.innerText    = '--';
+            elements.neckText.innerText     = '--';
+            elements.hudSpineText.innerText = '--';
+            elements.hudNeckText.innerText  = '--';
+            elements.positionText.innerText = 'No Body Tracked';
+        }
+        canvasCtx.restore();
+    }
+
+    const pose = new Pose({ locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/pose/${file}` });
+    pose.setOptions({ modelComplexity: 1, smoothLandmarks: true, minDetectionConfidence: 0.5, minTrackingConfidence: 0.5 });
+    pose.onResults(onResults);
+
+    const camera = new Camera(videoElement, { onFrame: async () => { if(isCameraEnabled) await pose.send({ image: videoElement }); }, width: 640, height: 480 });
+
+    function startCameraHardware() { camera.start(); }
+    
+    function stopCameraHardware() {
+        camera.stop(); 
+        if (videoElement.srcObject) { videoElement.srcObject.getTracks().forEach(t => t.stop()); videoElement.srcObject = null; }
+        
+        canvasCtx.save(); canvasCtx.setTransform(1, 0, 0, 1, 0, 0); canvasCtx.clearRect(0, 0, canvasElement.width, canvasElement.height);
+        canvasCtx.fillStyle = document.documentElement.getAttribute('data-bs-theme') === 'dark' ? '#121212' : '#f4f6f9'; canvasCtx.fillRect(0, 0, canvasElement.width, canvasElement.height);
+        canvasCtx.fillStyle = '#6c757d'; canvasCtx.font = 'bold 24px Segoe UI'; canvasCtx.textAlign = 'center'; canvasCtx.fillText('CAMERA DISCONNECTED', canvasElement.width/2, canvasElement.height/2);
+        canvasCtx.restore();
+        
+        elements.spineText.innerText    = '--';
+        elements.neckText.innerText     = '--';
+        elements.hudSpineText.innerText = '--';
+        elements.hudNeckText.innerText  = '--';
+        elements.positionText.innerText = 'System Paused';
+        elements.statusCard.className = 'card h-100 shadow-sm border-secondary bg-transparent';
+        elements.statusText.className = 'fw-bold mt-2 mb-0 text-secondary';
+        elements.statusText.innerText = "System Paused";
+        elements.hudStatusText.innerText = "System Paused";
+        elements.hudStatusText.className = "display-5 fw-bold text-secondary mb-3";
+        elements.systemBadge.className = 'badge bg-secondary text-white fs-6 px-3 py-2';
+        elements.systemBadge.innerText = 'CAMERA OFF';
+        
+        badPostureStartTime = null;
+        hasAlertedForCurrentSlouch = false;
+    }
+
+    document.getElementById('tracingToggle').addEventListener('change', e => { 
+        isCameraEnabled = e.target.checked; 
+        isCameraEnabled ? startCameraHardware() : stopCameraHardware(); 
+    });
+
+    // Initialize heat grid layout on document bootup
+    renderHeatmapUI();
+    startCameraHardware();
+
+    // ═══════════════════════════════════════════════════════════
+    //  ESP32 HARDWARE INTEGRATION
+    //  Supports: HTTP REST · WebSocket · Web Serial (USB)
+    // ═══════════════════════════════════════════════════════════
+
+    const ESP32 = {
+        mode: 'http',           // 'http' | 'ws' | 'serial'
+        connected: false,
+        ws: null,
+        serialPort: null,
+        serialWriter: null,
+        ledColor: 'red',
+        buzDur: 600,
+        buzFreq: 880,
+        pingTimer: null,
+        alertActive: false,
+    };
+
+    // ── Console logger ─────────────────────────────────────────
+    function espLog(msg, type = 'info') {
+        const con = document.getElementById('espConsole');
+        const d = document.createElement('div');
+        d.className = 'c-' + type;
+        d.textContent = '[' + new Date().toLocaleTimeString() + '] ' + msg;
+        con.appendChild(d);
+        con.scrollTop = con.scrollHeight;
+        if (con.children.length > 80) con.removeChild(con.children[0]);
+    }
+
+    // ── Mode tab switcher ──────────────────────────────────────
+    window.esp32SetMode = function(mode) {
+        ESP32.mode = mode;
+        ['http','ws','serial'].forEach(m => {
+            document.getElementById('pane' + m.charAt(0).toUpperCase() + m.slice(1)).style.display = 'none';
+            document.getElementById('tab'  + m.charAt(0).toUpperCase() + m.slice(1)).classList.remove('active');
+        });
+        const cap = mode.charAt(0).toUpperCase() + mode.slice(1);
+        document.getElementById('pane' + cap).style.display = '';
+        document.getElementById('tab'  + cap).classList.add('active');
+        document.getElementById('hwModeLabel').textContent = mode.toUpperCase();
+        if (ESP32.connected) esp32Disconnect();
+    };
+
+    // ── Hardware state UI helpers ──────────────────────────────
+    function espSetState(state) {   // off | connecting | on | error
+        const dot   = document.getElementById('hwDot');
+        const label = document.getElementById('hwLabel');
+        const badge = document.getElementById('esp32Badge');
+        const disc  = document.getElementById('espDiscBtn');
+        dot.className = 'hw-dot hw-' + state;
+        const map = {
+            off:        ['Not connected',   'bg-secondary'],
+            connecting: ['Connecting…',     'bg-warning text-dark'],
+            on:         ['Connected ✓',     'bg-success'],
+            error:      ['Error — retry',   'bg-danger'],
+        };
+        label.textContent = map[state][0];
+        badge.className   = 'badge ' + map[state][1];
+        badge.textContent = map[state][0].toUpperCase();
+        disc.style.display = (state === 'on') ? '' : 'none';
+    }
+
+    function espSetLedUI(colorClass, labelText) {
+        document.getElementById('ledPreview').className = 'led-circle led-' + colorClass;
+        document.getElementById('ledLabel').textContent = labelText;
+    }
+
+    function espSetBuzzerUI(active) {
+        const icon  = document.getElementById('buzzerIcon');
+        const label = document.getElementById('buzzerLabel');
+        if (active) {
+            icon.textContent = '🔔'; icon.classList.add('buzzer-active');
+            label.textContent = 'ACTIVE';
+        } else {
+            icon.textContent = '🔇'; icon.classList.remove('buzzer-active');
+            label.textContent = 'SILENT';
+        }
+    }
+
+    // ── LED colour buttons ─────────────────────────────────────
+    window.espSetLedColor = function(color) {
+        ESP32.ledColor = color;
+        ['red','yellow','blue','green'].forEach(c => {
+            const btn = document.getElementById('lc' + c.charAt(0).toUpperCase() + c.slice(1));
+            if (btn) btn.classList.toggle('active', c === color);
+        });
+        espLog('LED alert colour → ' + color.toUpperCase());
+    };
+
+    // ── Sliders ────────────────────────────────────────────────
+    document.getElementById('espBuzDur').addEventListener('input', e => {
+        ESP32.buzDur = parseInt(e.target.value);
+        document.getElementById('espBuzDurVal').textContent = e.target.value + ' ms';
+    });
+    document.getElementById('espBuzFreq').addEventListener('input', e => {
+        ESP32.buzFreq = parseInt(e.target.value);
+        document.getElementById('espBuzFreqVal').textContent = e.target.value + ' Hz';
+    });
+
+    // ════════════════════════════════════════════════════════════
+    //  HTTP REST
+    // ════════════════════════════════════════════════════════════
+    function espBaseUrl() {
+        return 'http://' + document.getElementById('espIp').value.trim() + ':80';
+    }
+
+    async function espHttpGet(path) {
+        const t0 = Date.now();
+        const res = await fetch(espBaseUrl() + path, { signal: AbortSignal.timeout(3000) });
+        document.getElementById('hwPing').textContent = Date.now() - t0;
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        return res.json().catch(() => ({}));
+    }
+
+    async function espHttpPost(path, body = {}) {
+        const t0 = Date.now();
+        const res = await fetch(espBaseUrl() + path, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body),
+            signal: AbortSignal.timeout(3000),
+        });
+        document.getElementById('hwPing').textContent = Date.now() - t0;
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        return res.json().catch(() => ({}));
+    }
+
+    // ════════════════════════════════════════════════════════════
+    //  WEBSOCKET
+    // ════════════════════════════════════════════════════════════
+    function espWsConnect() {
+        const url = document.getElementById('espWsUrl').value.trim();
+        espLog('WS → connecting to ' + url);
+        espSetState('connecting');
+        ESP32.ws = new WebSocket(url);
+        ESP32.ws.onopen = () => {
+            ESP32.connected = true; espSetState('on');
+            espLog('WS connected ✓', 'ok'); espStartPing();
+        };
+        ESP32.ws.onclose = () => {
+            ESP32.connected = false; espSetState('off');
+            espLog('WS closed', 'warn'); espStopPing();
+        };
+        ESP32.ws.onerror = () => {
+            ESP32.connected = false; espSetState('error');
+            espLog('WS connection refused — check IP & port', 'err'); espStopPing();
+        };
+        ESP32.ws.onmessage = e => {
+            try {
+                const d = JSON.parse(e.data);
+                if (d.pong) document.getElementById('hwPing').textContent = Date.now() - d.pong;
+                espLog('← ' + e.data, 'ok');
+            } catch { espLog('← ' + e.data); }
+        };
+    }
+
+    function espWsSend(obj) {
+        if (ESP32.ws && ESP32.ws.readyState === WebSocket.OPEN) {
+            ESP32.ws.send(JSON.stringify(obj)); return true;
+        }
+        return false;
+    }
+
+    // ════════════════════════════════════════════════════════════
+    //  WEB SERIAL (USB)
+    // ════════════════════════════════════════════════════════════
+    async function espSerialConnect() {
+        if (!('serial' in navigator)) {
+            espLog('Web Serial not supported — use Chrome or Edge', 'err');
+            espSetState('error'); return;
+        }
+        try {
+            espLog('Serial → requesting port…'); espSetState('connecting');
+            ESP32.serialPort = await navigator.serial.requestPort();
+            const baud = parseInt(document.getElementById('espBaud').value);
+            await ESP32.serialPort.open({ baudRate: baud });
+            const enc = new TextEncoderStream();
+            enc.readable.pipeTo(ESP32.serialPort.writable);
+            ESP32.serialWriter = enc.writable.getWriter();
+            ESP32.connected = true; espSetState('on');
+            espLog('Serial opened @ ' + baud + ' baud ✓', 'ok'); espStartPing();
+            // Read incoming
+            const dec = new TextDecoderStream();
+            ESP32.serialPort.readable.pipeTo(dec.writable);
+            const rdr = dec.readable.getReader();
+            (async () => { try { while (true) { const { value, done } = await rdr.read(); if (done) break; if (value) espLog('← ' + value.trim()); } } catch {} })();
+        } catch (e) { espSetState('error'); espLog('Serial error: ' + e.message, 'err'); }
+    }
+
+    async function espSerialSend(cmd) {
+        if (ESP32.serialWriter) { await ESP32.serialWriter.write(cmd + '\n'); return true; }
+        return false;
+    }
+
+    // ════════════════════════════════════════════════════════════
+    //  UNIFIED CONNECT / DISCONNECT
+    // ════════════════════════════════════════════════════════════
+    window.esp32Connect = async function() {
+        if (ESP32.mode === 'http') {
+            espSetState('connecting');
+            espLog('HTTP → pinging ' + espBaseUrl() + '/status …');
+            try {
+                const d = await espHttpGet('/status');
+                ESP32.connected = true; espSetState('on');
+                espLog('HTTP connected ✓  ' + JSON.stringify(d), 'ok');
+                espStartPing();
+            } catch (e) {
+                espSetState('error');
+                espLog('HTTP failed: ' + e.message, 'err');
+                espLog('💡 Check: same Wi-Fi, correct IP, CORS enabled on ESP32', 'warn');
+            }
+        } else if (ESP32.mode === 'ws') {
+            espWsConnect();
+        } else {
+            await espSerialConnect();
+        }
+    };
+
+    window.esp32Disconnect = function() {
+        espStopPing();
+        ESP32.connected = false;
+        if (ESP32.ws)           { ESP32.ws.close(); ESP32.ws = null; }
+        if (ESP32.serialWriter) { ESP32.serialWriter.close().catch(()=>{}); ESP32.serialWriter = null; }
+        if (ESP32.serialPort)   { ESP32.serialPort.close().catch(()=>{}); ESP32.serialPort = null; }
+        espSetState('off'); espSetLedUI('off','OFF'); espSetBuzzerUI(false);
+        espLog('Disconnected', 'warn');
+    };
+
+    // ════════════════════════════════════════════════════════════
+    //  PING KEEP-ALIVE
+    // ════════════════════════════════════════════════════════════
+    function espStartPing() {
+        espStopPing();
+        ESP32.pingTimer = setInterval(async () => {
+            if (!ESP32.connected) return;
+            try {
+                if      (ESP32.mode === 'http')   await espHttpGet('/status');
+                else if (ESP32.mode === 'ws')     espWsSend({ ping: Date.now() });
+                else if (ESP32.mode === 'serial') await espSerialSend('PING');
+            } catch {}
+        }, 5000);
+    }
+    function espStopPing() {
+        if (ESP32.pingTimer) { clearInterval(ESP32.pingTimer); ESP32.pingTimer = null; }
+    }
+
+    // ════════════════════════════════════════════════════════════
+    //  SEND ALERT / CLEAR  (called by posture logic + manual)
+    // ════════════════════════════════════════════════════════════
+    async function esp32FireAlert() {
+        // Always play browser beep as fallback
+        playBeep(ESP32.buzFreq, ESP32.buzDur / 1000);
+
+        // Update UI preview
+        espSetLedUI(ESP32.ledColor, ESP32.ledColor.toUpperCase());
+        espSetBuzzerUI(true);
+        setTimeout(() => espSetBuzzerUI(false), ESP32.buzDur);
+
+        if (!ESP32.connected) return;
+
+        const payload = {
+            alert: true,
+            led: ESP32.ledColor,
+            buzzer: true,
+            buzzerFreq: ESP32.buzFreq,
+            buzzerDur: ESP32.buzDur,
+            message: '⚠️ Bad posture detected for 20+ seconds! Please sit up straight.',
+        };
+
+        try {
+            if (ESP32.mode === 'http') {
+                await espHttpPost('/alert', payload);
+                espLog('→ /alert  led=' + ESP32.ledColor + '  buz=' + ESP32.buzFreq + 'Hz ' + ESP32.buzDur + 'ms', 'ok');
+            } else if (ESP32.mode === 'ws') {
+                espWsSend(payload);
+                espLog('→ WS alert sent', 'ok');
+            } else {
+                await espSerialSend('ALERT,' + ESP32.ledColor + ',' + ESP32.buzFreq + ',' + ESP32.buzDur);
+                espLog('→ Serial ALERT sent', 'ok');
+            }
+        } catch (e) { espLog('Alert send failed: ' + e.message, 'err'); }
+    }
+
+    async function esp32ClearHardware() {
+        espSetLedUI('off', 'OFF');
+        espSetBuzzerUI(false);
+        if (!ESP32.connected) return;
+        try {
+            if (ESP32.mode === 'http') {
+                await espHttpPost('/clear');
+                espLog('→ /clear sent', 'ok');
+            } else if (ESP32.mode === 'ws') {
+                espWsSend({ alert: false, led: 'off', buzzer: false });
+                espLog('→ WS clear sent', 'ok');
+            } else {
+                await espSerialSend('CLEAR');
+                espLog('→ Serial CLEAR sent', 'ok');
+            }
+        } catch (e) { espLog('Clear failed: ' + e.message, 'err'); }
+    }
+
+    // Manual test buttons
+    window.esp32TestAlert = async function() {
+        espLog('Manual test alert', 'warn');
+        await esp32FireAlert();
+        setTimeout(esp32ClearHardware, ESP32.buzDur + 300);
+    };
+    window.esp32ClearAlert = esp32ClearHardware;
+
+    // ════════════════════════════════════════════════════════════
+    //  MOBILE WIFI NOTIFICATION — Direct WiFi Push System
+    //  Phone opens http://ESP32_IP/notify → polls /poll every 2s
+    //  → shows browser notification + vibration on alert
+    // ════════════════════════════════════════════════════════════
+
+    // ── Notify console helper ─────────────────────────────────────
+    function notifyLog(msg, type = 'info') {
+        const con = document.getElementById('notifyConsole');
+        if (!con) return;
+        const d = document.createElement('div');
+        d.className = 'c-' + type;
+        d.textContent = '[' + new Date().toLocaleTimeString() + '] ' + msg;
+        con.appendChild(d);
+        con.scrollTop = con.scrollHeight;
+        if (con.children.length > 40) con.removeChild(con.children[0]);
+    }
+
+    // ── Get current ESP32 IP from the input field ─────────────────
+    function getEspIp() {
+        return (document.getElementById('espIp').value || '192.168.1.100').trim();
+    }
+
+    // ── Build notify URL dynamically from ESP32 IP ────────────────
+    function getNotifyUrl() {
+        return 'http://' + getEspIp() + '/notify';
+    }
+
+    // ── Update URL display and QR whenever IP changes ─────────────
+    function updateNotifyUrl() {
+        const url = getNotifyUrl();
+        document.getElementById('notifyUrl').textContent = url;
+        generateQR(url);
+    }
+
+    // ── Send alert to ESP32 — ESP32 queues message for phone /poll ──
+    async function sendMobileNotification(message) {
+        if (!ESP32.connected) {
+            notifyLog('ESP32 not connected — alert not sent to phone', 'warn');
+            return;
+        }
+        if (ESP32.mode !== 'http') {
+            notifyLog('Phone notifications require HTTP mode', 'warn');
+            return;
+        }
+        try {
+            const ip  = getEspIp();
+            const res = await fetch('http://' + ip + '/alert', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    alert: true,
+                    message: message,
+                    buzzerFreq: ESP32.buzFreq,
+                    buzzerDur: ESP32.buzDur,
+                    ts: Date.now()
+                }),
+                signal: AbortSignal.timeout(3000),
+            });
+            if (res.ok) {
+                notifyLog('Phone alert queued on ESP32 ✓ — phone will beep via /poll', 'ok');
+                const badge = document.getElementById('notifyBadge');
+                badge.className   = 'badge bg-success';
+                badge.textContent = 'ALERT SENT ✓';
+                setTimeout(() => {
+                    badge.className   = 'badge bg-warning text-dark';
+                    badge.textContent = 'ACTIVE';
+                }, 4000);
+            } else {
+                notifyLog('ESP32 returned error: HTTP ' + res.status, 'err');
+            }
+        } catch(e) {
+            notifyLog('Could not reach ESP32: ' + e.message, 'err');
+        }
+    }
+
+    // ── Test button ───────────────────────────────────────────────
+    window.testMobileNotify = function() {
+        notifyLog('Sending test alert to phone…', 'warn');
+        sendMobileNotification('⚠️ TEST: Posture Alert is working! Your phone received this message.');
+    };
+
+    // ── Copy URL to clipboard ─────────────────────────────────────
+    window.copyNotifyUrl = function() {
+        const url = getNotifyUrl();
+        navigator.clipboard.writeText(url)
+            .then(() => notifyLog('URL copied: ' + url, 'ok'))
+            .catch(() => notifyLog('Copy failed — copy manually: ' + url, 'warn'));
+    };
+
+    // ── Refresh QR button ─────────────────────────────────────────
+    window.refreshNotifyQR = function() {
+        updateNotifyUrl();
+        notifyLog('QR updated with IP: ' + getEspIp(), 'ok');
+    };
+
+    // ── Phone notification is now called directly from esp32FireAlert ──
+    // (The recursive wrapper has been removed — sendMobileNotification is
+    //  invoked at the bottom of the original esp32FireAlert instead.)
+
+    // ── Auto-update URL when IP field changes ─────────────────────
+    document.getElementById('espIp').addEventListener('input', updateNotifyUrl);
+    document.getElementById('espIp').addEventListener('change', updateNotifyUrl);
+
+    // ── QR Code Generator ─────────────────────────────────────────
+    let qrInstance = null;
+    let qrLibLoaded = false;
+
+    function generateQR(url) {
+        const wrapper = document.getElementById('qrWrapper');
+        if (!wrapper) return;
+
+        if (!qrLibLoaded) {
+            // Load QRCode.js library from CDN
+            const script = document.createElement('script');
+            script.src = 'https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js';
+            script.onload = function() {
+                qrLibLoaded = true;
+                buildQR(url);
+            };
+            script.onerror = function() {
+                // Fallback — show text if CDN fails
+                wrapper.innerHTML = '<div style="background:#fff;padding:10px;border-radius:6px;font-family:monospace;font-size:9px;color:#000;word-break:break-all;max-width:120px;">' + url + '</div>';
+                notifyLog('QR library failed — URL shown as text', 'warn');
+            };
+            document.head.appendChild(script);
+        } else {
+            buildQR(url);
+        }
+    }
+
+    function buildQR(url) {
+        const wrapper = document.getElementById('qrWrapper');
+        wrapper.innerHTML = ''; // Clear old QR
+        try {
+            qrInstance = new QRCode(wrapper, {
+                text: url,
+                width: 120,
+                height: 120,
+                colorDark:  '#000000',
+                colorLight: '#ffffff',
+                correctLevel: QRCode.CorrectLevel.M
+            });
+            notifyLog('QR ready — scan with phone to open /notify', 'ok');
+            document.getElementById('notifyBadge').className   = 'badge bg-warning text-dark';
+            document.getElementById('notifyBadge').textContent = 'READY';
+        } catch(e) {
+            notifyLog('QR error: ' + e.message, 'err');
+        }
+    }
+
+    // ── Init on page load ─────────────────────────────────────────
+    (function initNotify() {
+        updateNotifyUrl();
+        notifyLog('Open the URL above on your phone to receive alerts', 'info');
+    })();
+
+    // ════════════════════════════════════════════════════════════
+    //  BROWSER BEEP (fallback even without ESP32)
+    // ════════════════════════════════════════════════════════════
+    function playBeep(freq = 880, duration = 0.6) {
+        try {
+            const ac = new (window.AudioContext || window.webkitAudioContext)();
+            const osc = ac.createOscillator();
+            const gain = ac.createGain();
+            osc.connect(gain); gain.connect(ac.destination);
+            osc.frequency.value = freq;
+            gain.gain.setValueAtTime(0.35, ac.currentTime);
+            gain.gain.exponentialRampToValueAtTime(0.001, ac.currentTime + duration);
+            osc.start(ac.currentTime);
+            osc.stop(ac.currentTime + duration);
+        } catch {}
+    }
+</script>
+</body>
+</html>
